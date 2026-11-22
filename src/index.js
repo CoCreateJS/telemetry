@@ -26,8 +26,8 @@ let activeIntervalId = null;           // Storage for the core execution loop in
 let lastCpuInfo = null;                // Cache for the previous CPU telemetry sample
 let telemetryConfig = {};              // In-memory reference to loaded configuration map
 let dbBuffer = [];                     // In-memory array to accumulate raw telemetry ticks
-let lastDbFlushTimestamp = Date.now(); // Record of last database persistence execution
-let lastEmergencyAlertTimestamp = 0;   // Throttling lock for high-priority OOM warnings
+let lastFlushTimestamp = Date.now();   // Record of the most recent telemetry flush
+const activeFlushThresholds = new Set();
 
 // Registry for dynamic telemetry pushed by external modules (e.g. server-mesh)
 const customTelemetryRegistry = {};
@@ -50,8 +50,8 @@ let currentTelemetry = {
 
 // Default configuration settings
 const defaults = {
-    collectionInterval: 1000,
-    writeInterval: 60000,
+    interval: 1000,
+    flush: { interval: 60000 },
     retentionDays: 0 // Default set to 0 (infinite retention, never auto-delete)
 };
 
@@ -72,16 +72,17 @@ async function loadTelemetryConfig() {
             type: 'telemetry',
             organization_id: server.organization_id,
             server: server.host,
-            cluster: server.cluster_id
-        });
+            cluster: server.cluster_id,
+            worker: server.workerId
+        }, server.crud);
     }
 
     if (sysConfig) {
-        dotNotationToObject(telemetryConfig, sysConfig);
+        dotNotationToObject(sysConfig, telemetryConfig);
     }
 
     if (dbConfig) {
-        dotNotationToObject(telemetryConfig, dbConfig);
+        dotNotationToObject(dbConfig, telemetryConfig);
     }
 
     return telemetryConfig;
@@ -113,17 +114,17 @@ function readMemoryInfo(linuxMemInfo = null) {
             const usedMemoryPercentage = (usedMemoryBytes / totalMemoryBytes) * 100;
 
             return {
-                totalMemory: Math.round(totalMemoryBytes / 1024),
-                availableMemory: Math.round(freeMemoryBytes / 1024),
-                usedMemory: Math.round(usedMemoryBytes / 1024),
+                totalMemory: totalMemoryBytes,
+                availableMemory: freeMemoryBytes,
+                usedMemory: usedMemoryBytes,
                 usedMemoryPercentage
             };
         }
 
         const memInfo = linuxMemInfo || readLinuxMemInfo();
 
-        const totalMemory = parseInt(memInfo['MemTotal'], 10);
-        const availableMemory = parseInt(memInfo['MemAvailable'] || memInfo['MemFree'], 10);
+        const totalMemory = parseInt(memInfo['MemTotal'], 10) * 1024;
+        const availableMemory = parseInt(memInfo['MemAvailable'] || memInfo['MemFree'], 10) * 1024;
         const usedMemory = totalMemory - availableMemory;
         const usedMemoryPercentage = (usedMemory / totalMemory) * 100;
 
@@ -235,77 +236,27 @@ function roundMetric(value) {
     return Number.isFinite(value) ? parseFloat(value.toFixed(2)) : null;
 }
 
-function getConfiguredThreshold(path) {
-    const value = getValueFromObject(telemetryConfig, path);
-    if (value === undefined || value === null || value === '') return null;
-    const threshold = Number.parseFloat(value);
-    return Number.isFinite(threshold) ? threshold : null;
-}
+function shouldFlushForMetric(metric, value) {
+    const thresholds = getValueFromObject(telemetryConfig, `flush.${metric}`);
+    if (!Array.isArray(thresholds) || !Number.isFinite(value)) return false;
 
-function getCordonThresholds() {
-    const memoryThreshold = getConfiguredThreshold('safetyLimits.cordonMemoryThreshold');
-    const cpuThreshold = getConfiguredThreshold('safetyLimits.cordonCpuThreshold');
-    const optional = {
-        swap: getConfiguredThreshold('safetyLimits.cordonSwapThreshold'),
-        unreclaimable: getConfiguredThreshold('safetyLimits.cordonUnreclaimableThreshold'),
-        mlocked: getConfiguredThreshold('safetyLimits.cordonMlockedThreshold'),
-        memoryPressure: getConfiguredThreshold('safetyLimits.cordonMemoryPressureThreshold')
-    };
+    let shouldFlush = false;
+    for (const rule of thresholds) {
+        const on = Number(rule?.on);
+        const off = Number(rule?.off);
+        if (!Number.isFinite(on) || !Number.isFinite(off) || on < 0 || on > 100 || off < 0 || off >= on) continue;
 
-    return {
-        memory: memoryThreshold === null ? 90 : memoryThreshold,
-        cpu: cpuThreshold === null ? 95 : cpuThreshold,
-        optional,
-        combined: Object.values(optional).some(value => value !== null)
-    };
-}
+        const key = `${metric}:${on}:${off}`;
+        if (!activeFlushThresholds.has(key) && value >= on) {
+            activeFlushThresholds.add(key);
+            shouldFlush = true;
+        } else if (activeFlushThresholds.has(key) && value <= off) {
+            activeFlushThresholds.delete(key);
+            shouldFlush = true;
+        }
+    }
 
-function cordonConditions(sample, thresholds) {
-    const conditions = [{
-        name: 'memory',
-        value: sample.memory?.percentage,
-        threshold: thresholds.memory
-    }];
-    if (thresholds.optional.swap !== null) conditions.push({
-        name: 'swap',
-        value: sample.swap?.percentage,
-        threshold: thresholds.optional.swap
-    });
-    if (thresholds.optional.unreclaimable !== null) conditions.push({
-        name: 'unreclaimable',
-        value: Number(sample.memory?.total) > 0 && Number.isFinite(sample.unreclaimable?.unevictable_kb)
-            ? (sample.unreclaimable.unevictable_kb / sample.memory.total) * 100
-            : null,
-        threshold: thresholds.optional.unreclaimable
-    });
-    if (thresholds.optional.mlocked !== null) conditions.push({
-        name: 'mlocked',
-        value: Number(sample.memory?.total) > 0 && Number.isFinite(sample.unreclaimable?.mlocked_kb)
-            ? (sample.unreclaimable.mlocked_kb / sample.memory.total) * 100
-            : null,
-        threshold: thresholds.optional.mlocked
-    });
-    if (thresholds.optional.memoryPressure !== null) conditions.push({
-        name: 'memoryPressure',
-        value: sample.memoryPressure?.some?.avg10_pct,
-        threshold: thresholds.optional.memoryPressure
-    });
-    return conditions;
-}
-
-function evaluateThresholds(conditions, thresholdOffset = 0) {
-    const results = conditions.map(condition => ({
-        ...condition,
-        value: condition.value
-    }));
-    return {
-        results,
-        allAtOrAbove: results.every(condition => Number.isFinite(condition.value) &&
-            condition.value >= condition.threshold + thresholdOffset),
-        anyBelow: results.some(condition => Number.isFinite(condition.value) &&
-            condition.value < condition.threshold + thresholdOffset),
-        allAvailable: results.every(condition => Number.isFinite(condition.value))
-    };
+    return shouldFlush;
 }
 
 /**
@@ -375,29 +326,6 @@ function calculateCpuUsage(cpuInfo1, cpuInfo2) {
             usage: totalDiff > 0 ? Math.max(0, Math.min(100, (1 - idleDiff / totalDiff) * 100)) : 0
         };
     });
-}
-
-/**
- * Calculates a dynamic safety memory threshold percentage based on physical core-to-memory ratio.
- *
- * @returns {number} Calculated maximum safe memory percentage threshold (capped between 50% and 90%)
- * @private
- * @environment server
- */
-function calculateDynamicSafetyThreshold() {
-    const coresCount = os.cpus().length;
-    const totalMemoryMb = os.totalmem() / 1024 / 1024;
-
-    const allocationRatePerCoreMs = 15; // Estimated peak allocation speed in MB/sec under sustained load
-    const bootWindowSeconds = 60;      // Boot delay window for new instances
-
-    const requiredHeadroomMb = coresCount * allocationRatePerCoreMs * bootWindowSeconds;
-    const headroomPercentage = (requiredHeadroomMb / totalMemoryMb) * 100;
-
-    const maxSafePercentage = Math.round(100 - headroomPercentage);
-
-    // Safety clamps: Prevent calculated values from getting too extreme
-    return Math.max(50, Math.min(90, maxSafePercentage));
 }
 
 /**
@@ -499,88 +427,13 @@ function read() {
 
     dbBuffer.push(JSON.parse(JSON.stringify(currentTelemetry)));
 
-    // --- INSTANTANEOUS 1-SECOND OOM PROTECTION CHECK ---
-    let targetMemoryThreshold = parseInt(getValueFromObject(telemetryConfig, 'scaleUpMemoryThreshold'), 10) || 85;
+    const flushInterval = parseInt(getValueFromObject(telemetryConfig, 'flush.interval'), 10) || defaults.flush.interval;
 
-    const safetyConfig = getValueFromObject(telemetryConfig, 'safetyLimits');
-    const isSafetyLimitsEnabled = safetyConfig !== false && safetyConfig !== 'false';
-
-    if (isSafetyLimitsEnabled) {
-        const dynamicSafetyThreshold = calculateDynamicSafetyThreshold();
-        if (targetMemoryThreshold > dynamicSafetyThreshold) {
-            targetMemoryThreshold = dynamicSafetyThreshold;
-        }
-    }
-
-    if (currentTelemetry.memory.percentage >= targetMemoryThreshold) {
-        const emergencyCooldown = 300000;
-        if (Date.now() - lastEmergencyAlertTimestamp >= emergencyCooldown) {
-            lastEmergencyAlertTimestamp = Date.now();
-            console.warn(`[@cocreate/telemetry] [EMERGENCY] Memory threshold breached on 1s tick (${currentTelemetry.memory.percentage}% >= ${targetMemoryThreshold}%). Dispatching direct system-up scaling alarm!`);
-
-            if (server && typeof server.send === 'function') {
-                server.send({
-                    method: 'telemetry.emergency',
-                    data: currentTelemetry
-                });
-            }
-        }
-    }
-
-    // --- AUTOMATED INGRESS CORDON TRACKING (CLIENT-SIDE LOAD BALANCING) ---
-    const cordonThresholds = getCordonThresholds();
-    const cordonMemoryThreshold = cordonThresholds.memory;
-    const cordonCpuThreshold = cordonThresholds.cpu;
-
-    const memoryConditions = cordonConditions(currentTelemetry, cordonThresholds);
-    const memoryTrigger = evaluateThresholds(memoryConditions);
-    const memoryRecovery = evaluateThresholds(memoryConditions, -5);
-    const isMemoryLimitBreached = !cordonThresholds.combined
-        ? currentTelemetry.memory.percentage >= cordonMemoryThreshold
-        : memoryTrigger.allAvailable && memoryTrigger.allAtOrAbove;
-    const recoveryBuffer = 5;
-
-    const isResourceSafeToRecover = currentTelemetry.memory.percentage < (cordonMemoryThreshold - recoveryBuffer) &&
-        currentTelemetry.cpu.totalUsage < (cordonCpuThreshold - recoveryBuffer);
-
-    if (server) {
-        if (isMemoryLimitBreached && !server.state?.isCordon) {
-            const details = cordonThresholds.combined
-                ? memoryTrigger.results.map(item =>
-                    `${item.name}=${item.value.toFixed(2)}% (threshold ${item.threshold}%)`
-                ).join(', ')
-                : `Active Memory: ${currentTelemetry.memory.percentage}% (Threshold: ${cordonMemoryThreshold}%)`;
-            console.warn(
-                `[@cocreate/telemetry] [CORDON TRIGGER - INSTANTANEOUS MEMORY SAFETY] ` +
-                `Server reached its configured memory safety limits. Firing cordon to sever new connections.\n » ${details}`
-            );
-
-            if (typeof server.state?.cordon === 'function') {
-                void server.state.cordon(true).catch((error) => {
-                    console.error('[@cocreate/telemetry] Failed to cordon worker:', error.message);
-                });
-            }
-        } else if (server.state?.isCordon && (cordonThresholds.combined
-            ? memoryRecovery.allAvailable && memoryRecovery.anyBelow &&
-                currentTelemetry.cpu.totalUsage < (cordonCpuThreshold - recoveryBuffer)
-            : !isMemoryLimitBreached && isResourceSafeToRecover)) {
-            console.log(
-                `[@cocreate/telemetry] [CORDON RECOVERY] Server has recovered to safe operational margins. Removing cordon.`
-            );
-
-            if (typeof server.state?.cordon === 'function') {
-                void server.state.cordon(false).catch((error) => {
-                    console.error('[@cocreate/telemetry] Failed to uncordon worker:', error.message);
-                });
-            }
-        }
-    }
-
-    const writeInterval = parseInt(getValueFromObject(telemetryConfig, 'writeInterval'), 10) || defaults.writeInterval;
-
-    if (Date.now() - lastDbFlushTimestamp >= writeInterval) {
+    const memoryThresholdFlush = shouldFlushForMetric('memory', currentTelemetry.memory.percentage);
+    const cpuThresholdFlush = shouldFlushForMetric('cpu', currentTelemetry.cpu.totalUsage);
+    if (memoryThresholdFlush || cpuThresholdFlush || Date.now() - lastFlushTimestamp >= flushInterval) {
         save().catch(err => {
-            console.error('[@cocreate/telemetry] Failed to save telemetry to DB:', err);
+            console.error('[@cocreate/telemetry] Failed to flush telemetry:', err);
         });
     }
 
@@ -595,7 +448,7 @@ function read() {
  */
 async function save() {
     if (dbBuffer.length === 0) {
-        lastDbFlushTimestamp = Date.now();
+        lastFlushTimestamp = Date.now();
         return;
     }
 
@@ -625,20 +478,6 @@ async function save() {
         const cpuMax = Math.max(...cpuUsages);
         const cpuAvg = cpuUsages.reduce((sum, val) => sum + val, 0) / totalSamples;
 
-        // --- STAGGERED AVERAGE CPU CORDON TRACKING ---
-        const cordonCpuThreshold = parseInt(getValueFromObject(telemetryConfig, 'safetyLimits.cordonCpuThreshold'), 10) || 95;
-
-        if (cpuAvg >= cordonCpuThreshold && server && !server.state?.isCordon) {
-            console.warn(
-                `[@cocreate/telemetry] [CORDON TRIGGER - CPU AVERAGE] Server average CPU utilization over sample period breached threshold! Firing cordon to protect host.\n` +
-                ` » Average CPU (over ${totalSamples} samples): ${cpuAvg.toFixed(2)}% (Threshold: ${cordonCpuThreshold}%)`
-            );
-
-            if (typeof server.state?.cordon === 'function') {
-                await server.state.cordon(true);
-            }
-        }
-
         const memMin = Math.min(...memUsages);
         const memMax = Math.max(...memUsages);
         const memAvg = memUsages.reduce((sum, val) => sum + val, 0) / totalSamples;
@@ -667,18 +506,18 @@ async function save() {
             workerId: workerId,
             totalWorkers: workerCount,
             timestamp: new Date().toISOString(),
-            interval_seconds: Math.round((Date.now() - lastDbFlushTimestamp) / 1000),
-            samples_collected: totalSamples,
+            interval: Date.now() - lastFlushTimestamp,
+            samples: totalSamples,
             cpu: {
                 min: parseFloat(cpuMin.toFixed(2)),
                 max: parseFloat(cpuMax.toFixed(2)),
                 avg: parseFloat(cpuAvg.toFixed(2))
             },
             memory: {
-                total_kb: lastSample.memory.total,
-                min_used_pct: parseFloat(memMin.toFixed(2)),
-                max_used_pct: parseFloat(memMax.toFixed(2)),
-                avg_used_pct: parseFloat(memAvg.toFixed(2))
+                total: lastSample.memory.total,
+                min: parseFloat(memMin.toFixed(2)),
+                max: parseFloat(memMax.toFixed(2)),
+                avg: parseFloat(memAvg.toFixed(2))
             },
             swap: {
                 total_kb: lastSample.swap.total,
@@ -744,14 +583,25 @@ async function save() {
         };
 
         dbBuffer = [];
-        lastDbFlushTimestamp = Date.now();
+        lastFlushTimestamp = Date.now();
 
-        // 1. DISPATCH LIVE EVENT VIA SERVER SEND
+        // Dispatch locally and route the same event to the primary.
+        const telemetryEvent = {
+            method: 'telemetry',
+            data: aggregatedPayload
+        };
         if (server && typeof server.send === 'function') {
-            server.send({
-                method: 'telemetry',
-                data: aggregatedPayload
+            const dispatch = server.send(telemetryEvent);
+            Promise.resolve(dispatch).catch(error => {
+                console.error('[@cocreate/telemetry] Failed to send telemetry to the primary:', error.message);
             });
+        }
+        if (server && typeof server.emit === 'function') {
+            try {
+                server.emit('telemetry', telemetryEvent);
+            } catch (error) {
+                console.error('[@cocreate/telemetry] Local telemetry listener failed:', error.message);
+            }
         }
 
         // 2. WRITE HISTORICAL RECORD TO DATABASE
@@ -812,21 +662,22 @@ function get() {
  * @environment server
  */
 function start() {
-    const collectionInterval = parseInt(getValueFromObject(telemetryConfig, 'collectionInterval'), 10) || defaults.collectionInterval;
-    const customWriteInterval = parseInt(getValueFromObject(telemetryConfig, 'writeInterval'), 10) || defaults.writeInterval;
+    const interval = parseInt(getValueFromObject(telemetryConfig, 'interval'), 10) || defaults.interval;
+    const flushInterval = parseInt(getValueFromObject(telemetryConfig, 'flush.interval'), 10) || defaults.flush.interval;
     const workerId = server?.workerId || 1;
     const workerCount = server?.workers?.size ?? 0;
 
     stop();
     lastCpuInfo = readCpuInfo();
 
-    const phaseOffset = (workerCount > 0 ? ((workerId - 1) % workerCount) / workerCount : 0) * customWriteInterval;
-    lastDbFlushTimestamp = Date.now() - phaseOffset;
+    const phaseOffset = (workerCount > 0 ? ((workerId - 1) % workerCount) / workerCount : 0) * flushInterval;
+    lastFlushTimestamp = Date.now() - phaseOffset;
 
     dbBuffer = [];
+    activeFlushThresholds.clear();
 
     console.log(`[@cocreate/telemetry] [WORKER ${workerId}] Monitoring telemetry.`);
-    activeIntervalId = setInterval(read, collectionInterval);
+    activeIntervalId = setInterval(read, interval);
 }
 
 /**
