@@ -1,5 +1,5 @@
 module.exports = {
-    "organization_id": "",
+    "organizationId": "",
     "key": "",
     "host": "",
     "sources": [

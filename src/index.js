@@ -67,10 +67,10 @@ async function loadTelemetryConfig() {
     const sysConfig = await config.get('telemetry');
 
     let dbConfig = null;
-    if (server && server.organization_id) {
+    if (server && server.organizationId) {
         dbConfig = await config.query({
             type: 'telemetry',
-            organization_id: server.organization_id,
+            organizationId: server.organizationId,
             server: server.host,
             cluster: server.cluster_id,
             worker: server.workerId
@@ -610,7 +610,7 @@ async function save() {
                 method: 'db.object.create',
                 array: 'servers_telemetry',
                 object: aggregatedPayload,
-                organization_id: server.organization_id,
+                organizationId: server.organizationId,
                 host: server.host
             });
 
@@ -635,7 +635,7 @@ async function save() {
                 object: {
                     timestamp: { $lt: cutoffDate.toISOString() }
                 },
-                organization_id: server.organization_id,
+                organizationId: server.organizationId,
                 host: server.host
             });
         }

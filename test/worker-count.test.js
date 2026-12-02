@@ -12,7 +12,7 @@ test('telemetry reads the live Map count and handles zero children without an in
     t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1000000 });
     const messages = [];
     const localEvents = [];
-    const server = { id: 'node', workerId: 3, organization_id: 'tenant', workers: new Map(),
+    const server = { id: 'node', workerId: 3, organizationId: 'tenant', workers: new Map(),
         send: payload => messages.push(payload),
         emit: (event, payload) => localEvents.push({ event, payload }) };
     Object.defineProperty(server, 'totalWorkers', { get() { assert.fail('Use the live worker collection'); } });
