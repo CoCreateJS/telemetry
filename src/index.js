@@ -74,7 +74,7 @@ async function loadTelemetryConfig() {
             server: server.host,
             cluster: server.cluster_id,
             worker: server.workerId
-        }, server.crud);
+        }, server.db);
     }
 
     if (sysConfig) {
@@ -442,7 +442,7 @@ function read() {
 
 /**
  * Processes buffered raw tick records to calculate minimum, maximum, and average values.
- * Writes aggregated results as a single document utilizing standard server.crud structures.
+ * Writes aggregated results as a single document utilizing standard server.db structures.
  * @private
  * @environment server
  */
@@ -605,8 +605,8 @@ async function save() {
         }
 
         // 2. WRITE HISTORICAL RECORD TO DATABASE
-        if (server?.crud) {
-            const dbResponse = await server.crud.send({
+        if (server?.db) {
+            const dbResponse = await server.db.execute({
                 method: 'object.create',
                 array: 'servers_telemetry',
                 object: aggregatedPayload,
@@ -625,11 +625,11 @@ async function save() {
         const parsedRetention = parseInt(getValueFromObject(telemetryConfig, 'retentionDays'), 10);
         const retentionDays = isNaN(parsedRetention) ? defaults.retentionDays : parsedRetention;
 
-        if (retentionDays > 0 && workerId === 1 && server?.crud) {
+        if (retentionDays > 0 && workerId === 1 && server?.db) {
             const cutoffDate = new Date();
             cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
 
-            await server.crud.send({
+            await server.db.execute({
                 method: 'object.delete',
                 array: 'servers_telemetry',
                 object: {
