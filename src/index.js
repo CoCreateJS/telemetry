@@ -607,7 +607,7 @@ async function save() {
         // 2. WRITE HISTORICAL RECORD TO DATABASE
         if (server?.db) {
             const dbResponse = await server.db.execute({
-                method: 'object.create',
+                method: 'db.object.create',
                 array: 'servers_telemetry',
                 object: aggregatedPayload,
                 organization_id: server.organization_id,
@@ -630,7 +630,7 @@ async function save() {
             cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
 
             await server.db.execute({
-                method: 'object.delete',
+                method: 'db.object.delete',
                 array: 'servers_telemetry',
                 object: {
                     timestamp: { $lt: cutoffDate.toISOString() }
