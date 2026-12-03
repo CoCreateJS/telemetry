@@ -587,7 +587,7 @@ async function save() {
 
         // Dispatch locally and route the same event to the primary.
         const telemetryEvent = {
-            method: 'telemetry',
+            execute: 'telemetry',
             data: aggregatedPayload
         };
         if (server && typeof server.send === 'function') {
@@ -607,7 +607,7 @@ async function save() {
         // 2. WRITE HISTORICAL RECORD TO DATABASE
         if (server?.db) {
             const dbResponse = await server.db.execute({
-                method: 'db.object.create',
+                execute: 'db.object.create',
                 array: 'servers_telemetry',
                 object: aggregatedPayload,
                 organizationId: server.organizationId,
@@ -630,7 +630,7 @@ async function save() {
             cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
 
             await server.db.execute({
-                method: 'db.object.delete',
+                execute: 'db.object.delete',
                 array: 'servers_telemetry',
                 object: {
                     timestamp: { $lt: cutoffDate.toISOString() }
