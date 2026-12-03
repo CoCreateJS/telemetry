@@ -18,7 +18,6 @@
 
 import fs from 'node:fs';
 import os from 'node:os';
-import config from '@cocreate/config';
 import { getValueFromObject, dotNotationToObject } from '@cocreate/utils';
 
 let server = null;                     // Reference to the main CoCreateServer instance
@@ -56,7 +55,7 @@ const defaults = {
 };
 
 /**
- * Loads telemetry configuration using @cocreate/config and queries database overrides
+ * Loads telemetry configuration using the server Config API and queries database overrides
  * for 'telemetry' or 'telemetry' configurations.
  *
  * @returns {Promise<Object>} Resolved telemetry configuration object
@@ -64,17 +63,11 @@ const defaults = {
  * @environment server
  */
 async function loadTelemetryConfig() {
-    const sysConfig = await config.get('telemetry');
+    const sysConfig = await server.config.get('telemetry');
 
     let dbConfig = null;
     if (server && server.organizationId) {
-        dbConfig = await config.query({
-            type: 'telemetry',
-            organizationId: server.organizationId,
-            server: server.host,
-            cluster: server.cluster_id,
-            worker: server.workerId
-        }, server.db);
+        dbConfig = await server.config.query('telemetry');
     }
 
     if (sysConfig) {

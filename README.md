@@ -45,7 +45,7 @@ Telemetry does not own worker cordon or proxy policy. The worker-local Cluster S
 
 ## Configuration
 
-Configuration is loaded through `@cocreate/config` using the `telemetry` key. Organization-specific overrides are queried with `type: "telemetry"` and the current server and cluster scope.
+Configuration is loaded through `server.config.query('telemetry')`. Config derives the organization, server, cluster, and worker scope from the server object and merges matching wildcard and scoped records.
 
 ```js
 {
