@@ -1,3 +1,24 @@
+# [3.0.0](https://github.com/CoCreateJS/telemetry/compare/v2.0.3...v3.0.0) (2026-12-04)
+
+
+* feat!: use camelCase identity fields ([ce69b92](https://github.com/CoCreateJS/telemetry/commit/ce69b922f6e453cd80ab24107c262d14272928ed))
+
+
+### Bug Fixes
+
+* align CRUD methods with DB namespace ([74f55fd](https://github.com/CoCreateJS/telemetry/commit/74f55fd6248c2c633722403e2d7b79e52d802db1))
+* standardize execute database payloads ([f34e5e9](https://github.com/CoCreateJS/telemetry/commit/f34e5e91f7afa336ed2e17005e24d0898fc7daec))
+
+
+### Features
+
+* **telemetry:** flush on configured checkpoints ([aa9550c](https://github.com/CoCreateJS/telemetry/commit/aa9550cc3ac16b59c44e4e95c8852f7a93174f6d))
+
+
+### BREAKING CHANGES
+
+* Replace organization_id and user_id contracts with organizationId and userId.
+
 ## [2.0.3](https://github.com/CoCreateJS/telemetry/compare/v2.0.2...v2.0.3) (2026-11-07)
 
 
