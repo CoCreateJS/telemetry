@@ -1,3 +1,15 @@
+# [3.1.0](https://github.com/CoCreateJS/telemetry/compare/v3.0.0...v3.1.0) (2026-12-10)
+
+
+### Bug Fixes
+
+* update dependencies and release automation ([8f25e29](https://github.com/CoCreateJS/telemetry/commit/8f25e29638757a7027cb0f7a94f9229b194e97f6))
+
+
+### Features
+
+* persist telemetry through DB lifecycle ([d26cbbd](https://github.com/CoCreateJS/telemetry/commit/d26cbbd9f5c33fe24d791b95fe6c0a06cda69f9f))
+
 # [3.0.0](https://github.com/CoCreateJS/telemetry/compare/v2.0.3...v3.0.0) (2026-12-04)
 
 
