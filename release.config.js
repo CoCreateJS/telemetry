@@ -10,16 +10,16 @@ export default {
         changelogFile: "CHANGELOG.md",
       },
     ],
-    "@semantic-release/npm", 
+    "@semantic-release/npm",
     [
-      "@semantic-release/github", 
+      "@semantic-release/github",
       {
         successComment: false,
         failTitle: false,
       },
     ],
     [
-      "@semantic-release/git", 
+      "@semantic-release/git",
       {
         // Only stage and commit the changelog and package.json
         assets: ["CHANGELOG.md", "package.json"],
