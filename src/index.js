@@ -387,6 +387,9 @@ function read() {
 
     // Populate active telemetry payload
     currentTelemetry = {
+        ...(server?.clusterId ? { clusterId: server.clusterId } : {}),
+        serverId: server?.id ?? server?.serverId ?? process.env.serverId ?? null,
+        workerId: server?.workerId ?? 1,
         cpu: {
             totalUsage: parseFloat(cpuTotalUsage.toFixed(2)),
             cores: coresUsage
@@ -578,17 +581,20 @@ async function save() {
         dbBuffer = [];
         lastFlushTimestamp = Date.now();
 
-        // Dispatch locally and route the same event to the primary.
+        const identity = {
+            ...(server?.clusterId ? { clusterId: server.clusterId } : {}),
+            serverId: server?.id ?? server?.serverId ?? process.env.serverId ?? null,
+            workerId: server?.workerId ?? 1,
+            timestamp: new Date().toISOString()
+        };
+        Object.assign(aggregatedPayload, identity);
+
+        // State policies consume the local event. DB execution owns persistence
+        // and distribution through the standard CRUD lifecycle.
         const telemetryEvent = {
             execute: 'telemetry',
             data: aggregatedPayload
         };
-        if (server && typeof server.send === 'function') {
-            const dispatch = server.send(telemetryEvent);
-            Promise.resolve(dispatch).catch(error => {
-                console.error('[@cocreate/telemetry] Failed to send telemetry to the primary:', error.message);
-            });
-        }
         if (server && typeof server.emit === 'function') {
             try {
                 server.emit('telemetry', telemetryEvent);
@@ -609,8 +615,6 @@ async function save() {
 
             if (dbResponse && dbResponse.error) {
                 console.error(`[@cocreate/telemetry] [WORKER ${server.workerId}] Database telemetry registration rejected:`, dbResponse.error);
-            } else if (dbResponse) {
-                server.send(dbResponse);
             }
         }
 

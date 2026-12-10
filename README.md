@@ -1,6 +1,6 @@
 # CoCreate Server Telemetry
 
-`@cocreate/telemetry` samples host and process health from each CoCreate Server worker, aggregates the samples, stores historical telemetry, and emits telemetry events locally and to the primary process.
+`@cocreate/telemetry` samples host and process health from each CoCreate Server worker, aggregates the samples, stores historical telemetry through standard DB execution, and emits telemetry events locally for State policies.
 
 ## What it measures
 
@@ -20,7 +20,7 @@ The module runs once in every server worker. Host-level CPU and memory values th
 
 ## Collection and persistence
 
-Samples are collected in an in-memory array at `interval`. At `flush.interval`, or when a configured `flush.memory` checkpoint changes state, the worker calculates minimum, maximum, and average values, emits the `telemetry` event locally, sends it to the primary, and creates one record in the `servers_telemetry` array.
+Samples are collected in an in-memory array at `interval`. At `flush.interval`, or when a configured `flush.memory` checkpoint changes state, the worker calculates minimum, maximum, and average values, emits the `telemetry` event locally, and creates one record in the `servers_telemetry` array through `server.db.execute()`. Native DB awareness and distribution make persisted samples available across peers. Each aggregate includes its `serverId`, `workerId`, timestamp, and `clusterId` when configured.
 
 Each aggregate includes `serverId`, `workerId`, `totalWorkers`, `interval` in milliseconds, `samples`, CPU, memory, system, process, and custom component metrics. CPU and memory each expose `min`, `max`, and `avg`; memory values are percentages, and `memory.total` is host capacity in bytes. Worker flushes are phase-shifted across the flush interval to avoid every worker writing simultaneously.
 
@@ -41,7 +41,25 @@ Each `flush.memory` object defines an `on` and `off` percentage. Reaching `on` f
 
 ## State policies
 
-Telemetry does not own worker cordon or proxy policy. The worker-local Cluster State module listens for each locally emitted `telemetry` event and applies the `type: "state"` configuration. Telemetry's `flush` checkpoints ensure that threshold crossings are emitted promptly; the State configuration decides whether those measurements cordon or proxy the worker.
+Telemetry does not own worker cordon or proxy policy or distributed communication. The worker-local Cluster State module listens for each locally emitted `telemetry` event and applies the `type: "state"` configuration. Telemetry's `flush` checkpoints ensure that threshold crossings are emitted promptly; the State configuration decides whether those measurements cordon or proxy the worker. Historical samples are queried with standard DB CRUD filters over `clusterId`, `serverId`, `workerId`, and `timestamp`.
+
+For example, read a time range for one worker through the ordinary DB execution API:
+
+```js
+await server.db.execute({
+    execute: "db.object.read",
+    array: "servers_telemetry",
+    organizationId: server.organizationId,
+    filter: {
+        query: {
+            clusterId: server.clusterId,
+            serverId: "server-id",
+            workerId: 2,
+            timestamp: { $gte: "2026-12-01T00:00:00.000Z", $lt: "2026-12-02T00:00:00.000Z" }
+        }
+    }
+});
+```
 
 ## Configuration
 
