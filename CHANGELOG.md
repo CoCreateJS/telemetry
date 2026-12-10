@@ -1,3 +1,10 @@
+## [3.1.1](https://github.com/CoCreateJS/telemetry/compare/v3.1.0...v3.1.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* update CoCreate dependency ranges ([9c77002](https://github.com/CoCreateJS/telemetry/commit/9c770026673b901c879c52253785ea9a93c2dc6b))
+
 # [3.1.0](https://github.com/CoCreateJS/telemetry/compare/v3.0.0...v3.1.0) (2026-12-10)
 
 
